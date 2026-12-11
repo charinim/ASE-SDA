@@ -5,7 +5,7 @@ from transformers import PreTrainedModel
 from models.audio_encoder_config import AudioEncoderConfig
 
 # convnext
-from models.convnext.src.audioset_convnext_inf.pytorch.convnext import ConvNeXt, convnext_tiny
+from audioset_convnext_inf.pytorch.convnext import convnext_tiny
 
 class AudioEncoderModel(PreTrainedModel):
     config_class = AudioEncoderConfig
@@ -14,7 +14,7 @@ class AudioEncoderModel(PreTrainedModel):
         super(AudioEncoderModel, self).__init__(config)
         self.config = config
 
-        model_path = '/home/feng/desktop/WavCaps-master/captioning/pretrained_models/audio_enocder/convnext_tiny_465mAP_BL_AC_70kit.pth'
+        model_path = 'convnext_tiny_465mAP_BL_AC_70kit.pth'
         # self.audio_enc =  ConvNeXt.from_pretrained(pretrained_checkpoint_path=model_path)
         self.audio_enc =  convnext_tiny(
                             pretrained=False,
@@ -23,7 +23,11 @@ class AudioEncoderModel(PreTrainedModel):
                             after_stem_dim=[252, 56],
                             use_speed_perturb=False,
                         )
-        checkpoint = torch.load(model_path)
+        checkpoint = torch.load(
+                model_path,
+                map_location="cpu",
+                weights_only=False
+        )
         self.audio_enc.load_state_dict(checkpoint['model'])
 
 
@@ -37,8 +41,10 @@ class AudioEncoderModel(PreTrainedModel):
                 output_hidden_states=False,
                 return_dict=True
                 ):
+        features = self.audio_enc.forward_frame_embeddings(input_ids)
+        features = features.permute(0, 3, 2, 1)
+        audio_embeds = {"frame_embeddings": features}
 
-        audio_embeds = self.audio_enc(input_ids)
         if not return_dict:
             return (audio_embeds, )
 

@@ -85,7 +85,7 @@ class BartCaptionModel(pl.LightningModule):
         if self.freeze_encoder:
             self.encoder.eval()
         outputs = self.encoder(audios).last_hidden_state["frame_embeddings"]
-        encoder_outputs = torch.mean(outputs, dim=1).squeeze()
+        encoder_outputs = torch.mean(outputs, dim=1)
         if encoder_outputs.shape[1] != 94:
             encoder_outputs = F.interpolate(encoder_outputs.permute(0, 2, 1), size=94, mode='linear').permute(0, 2, 1)
         return encoder_outputs
