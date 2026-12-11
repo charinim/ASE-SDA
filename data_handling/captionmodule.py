@@ -10,13 +10,14 @@ import json
 from pathlib import Path
 
 from models.encoder_specs import resolve_audio_args
+from data_handling.data_paths import resolve_clotho_paths
 
 class Data_iter(pl.LightningDataModule):
     def __init__(self, config: dict):
         super(Data_iter, self).__init__()
 
         self.config = config
-        self.audio_config = resolve_audio_args(config)
+        self.audio_config = resolve_clotho_paths(resolve_audio_args(config))
         self.config["audio_args"] = self.audio_config
         self.collator = AudioCollator(self.config)
         # The spectrogram noise is only used for training, so we make a second collator just
@@ -86,7 +87,7 @@ class Total_dataset(Dataset):
         super(Total_dataset, self).__init__()
 
         self.train_dataset_list = []
-        audio_config = resolve_audio_args(config)
+        audio_config = resolve_clotho_paths(resolve_audio_args(config))
         self.expect_sr = audio_config['sr']
         self.max_duration_seconds = audio_config.get('max_duration_seconds')
         self.random_crop = audio_config.get('random_crop', False)
@@ -173,7 +174,7 @@ class Total_dataset(Dataset):
         else:
             caption = text_preprocess(self.captions[index])
 
-        audio_name = wav_path.split("/")[-1]
+        audio_name = Path(wav_path).name
 
         return audio, caption, audio_name, len(audio)
 

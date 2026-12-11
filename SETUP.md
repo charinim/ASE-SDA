@@ -64,10 +64,20 @@ default `java` covers both.
 
 ## 3. Data
 
-Clotho is expected in `../data` (`development/`, `validation/`, `evaluation/`
-and the `clotho_captions_*.csv` files). Change the `*_clotho_*` entries under
-`audio_args` in `settings/settings.yaml` if it lives elsewhere. Training uses
-Clotho development + validation; validation and testing use Clotho evaluation.
+By default Clotho lives at `data/clotho/` inside this project:
+
+```text
+data/clotho/
+  development/  validation/  evaluation/
+  clotho_captions_development.csv
+  clotho_captions_validation.csv
+  clotho_captions_evaluation.csv
+```
+
+The `*_clotho_*_path` entries in `settings/settings.yaml` are resolved from
+the project root, regardless of the directory from which training is started.
+Absolute paths may instead be used for cluster data. Training uses Clotho
+development + validation; validation and testing use Clotho evaluation.
 
 ## 4. Encoder weights
 
@@ -84,6 +94,29 @@ python lightningTrain.py --mode train --smoke   # 1 short epoch to check everyth
 python lightningTrain.py --mode train           # full training
 python lightningTrain.py --mode train --encoder clap
 ```
+
+To train **each encoder for three complete training epochs** on the local
+Clotho files, run these commands from the project root in PowerShell. The
+current local setup has no `coco_caption` or Java, so `--skip-validation`
+disables SPIDEr scoring and saves `last.ckpt` after each epoch. Remove that
+flag only after installing the caption-metric dependencies in section 2.
+Batch size 2 and zero workers are conservative settings for the local Windows
+GPU; raise them if the hardware permits.
+
+```powershell
+$env:HF_MODULES_CACHE = (Resolve-Path pretrained_models/hf_modules).Path
+$env:HF_HUB_OFFLINE = '1'  # all three audio weights and the BART config are cached locally
+$env:PYTHONPATH = (Resolve-Path pretrained_models/unilm/beats).Path
+
+& .venv/Scripts/python.exe lightningTrain.py --encoder dasheng --encoder-model pretrained_models/dasheng-base --epochs 3 --batch-size 2 --num-workers 0 --skip-validation
+& .venv/Scripts/python.exe lightningTrain.py --encoder clap --encoder-model pretrained_models/hf_cache/models--laion--clap-htsat-unfused/snapshots/8fa0f1c6d0433df6e97c127f64b2a1d6c0dcda8a --epochs 3 --batch-size 2 --num-workers 0 --skip-validation
+& .venv/Scripts/python.exe lightningTrain.py --encoder beats --beats-checkpoint pretrained_models/BEATs_iter3_plus_AS2M.pt --epochs 3 --batch-size 2 --num-workers 0 --skip-validation
+```
+
+Each run has its own encoder-named folder under `outputs/`. To verify the
+three-epoch loop quickly without processing the whole dataset, add
+`--limit-train-batches 1 --exp-name quick_check` to each command. This short
+check is not equivalent to three complete dataset passes.
 
 On a cluster: `sbatch hpc/smoke_test.sbatch` from this folder (edit its Java
 module and environment activation lines first).

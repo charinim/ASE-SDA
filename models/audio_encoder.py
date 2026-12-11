@@ -14,11 +14,14 @@ from models.feature_cache import FeatureCache
 class ClapBackend(nn.Module):
     def __init__(self, config):
         super().__init__()
-        from transformers import ClapAudioModel
+        from transformers import ClapAudioModelWithProjection
 
-        self.backbone = ClapAudioModel.from_pretrained(
+        # The unfused CLAP checkpoint stores its audio weights under
+        # audio_model.audio_encoder.*. Loading it as ClapAudioModel directly
+        # leaves the backbone randomly initialized.
+        self.backbone = ClapAudioModelWithProjection.from_pretrained(
             config.model_name, revision=config.revision
-        )
+        ).audio_model
         audio = self.backbone.audio_encoder
         if audio.enable_fusion:
             raise ValueError("This CLAP adapter requires an unfused checkpoint.")

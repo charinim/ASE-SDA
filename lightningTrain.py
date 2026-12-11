@@ -14,6 +14,9 @@ from models.encoder_specs import ENCODER_SPECS, encoder_spec, resolve_audio_args
 from models.new_bart_token_enc import BartCaptionModel
 
 
+PROJECT_ROOT = Path(__file__).resolve().parent
+
+
 def load_initial_weights(model, path):
     """Warm-start the captioner without copying an old encoder's parameters."""
     checkpoint = torch.load(path, map_location="cpu", weights_only=False)
@@ -38,9 +41,17 @@ def load_initial_weights(model, path):
 
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", default="settings/settings.yaml")
+    parser.add_argument("--config", default=PROJECT_ROOT / "settings" / "settings.yaml")
     parser.add_argument("--mode", choices=("train", "validate"), default="train")
     parser.add_argument("--encoder", choices=tuple(ENCODER_SPECS))
+    parser.add_argument("--epochs", type=int, help="Number of training epochs (overrides config)")
+    parser.add_argument("--batch-size", type=int, help="Training batch size (overrides config)")
+    parser.add_argument("--num-workers", type=int, help="DataLoader workers (overrides config)")
+    parser.add_argument("--limit-train-batches", type=int,
+                        help="Limit batches per epoch for a quick training check")
+    parser.add_argument("--skip-validation", action="store_true",
+                        help="Train without SPIDEr validation; save the last epoch checkpoint")
+    parser.add_argument("--exp-name", help="Output experiment name (overrides config)")
     parser.add_argument("--encoder-model", help="Hugging Face model id or local model directory")
     parser.add_argument("--beats-checkpoint", help="Official BEATs pre-trained .pt checkpoint")
     parser.add_argument("--checkpoint", help="Resume/validate a same-encoder Lightning .ckpt")
@@ -52,6 +63,18 @@ def parse_args():
         parser.error("--checkpoint and --init-weights cannot be combined")
     if args.mode == "validate" and not (args.checkpoint or args.init_weights):
         parser.error("validation requires --checkpoint or --init-weights")
+    if args.mode == "validate" and (args.epochs is not None or args.skip_validation):
+        parser.error("--epochs and --skip-validation require --mode train")
+    if args.epochs is not None and args.epochs <= 0:
+        parser.error("--epochs must be positive")
+    if args.batch_size is not None and args.batch_size <= 0:
+        parser.error("--batch-size must be positive")
+    if args.num_workers is not None and args.num_workers < 0:
+        parser.error("--num-workers must be non-negative")
+    if args.limit_train_batches is not None and args.limit_train_batches <= 0:
+        parser.error("--limit-train-batches must be positive")
+    if args.smoke and (args.epochs is not None or args.limit_train_batches is not None):
+        parser.error("--smoke already sets epochs and train-batch limit")
     return args
 
 
@@ -59,6 +82,17 @@ def main():
     args = parse_args()
     with open(args.config, "r") as stream:
         config = YAML(typ="safe", pure=True).load(stream)
+
+    if args.exp_name:
+        config["exp_name"] = args.exp_name
+    if args.batch_size is not None:
+        config["data_args"]["batch_size"] = args.batch_size
+    if args.num_workers is not None:
+        config["data_args"]["num_workers"] = args.num_workers
+    if args.epochs is not None:
+        config.setdefault("training", {})["epochs"] = args.epochs
+    if args.limit_train_batches is not None:
+        config.setdefault("training", {})["limit_train_batches"] = args.limit_train_batches
 
     encoder_args = config["audio_encoder_args"]
     if args.encoder:
@@ -74,6 +108,8 @@ def main():
         config.setdefault("training", {}).update(
             epochs=1, limit_train_batches=20, limit_val_batches=2
         )
+    if args.skip_validation:
+        config.setdefault("training", {})["limit_val_batches"] = 0
 
     pl.seed_everything(config["seed"], workers=True)
     folder_name = (
@@ -81,7 +117,7 @@ def main():
         f"lr_{config['optim_args']['lr']}_"
         f"batch_{config['data_args']['batch_size']}_seed_{config['seed']}"
     )
-    output_dir = Path("outputs") / folder_name
+    output_dir = PROJECT_ROOT / "outputs" / folder_name
     log_dir = output_dir / ("logging" if args.mode == "train" else "validation")
     log_dir.mkdir(parents=True, exist_ok=True)
     data_iter = Data_iter(config)
@@ -105,20 +141,27 @@ def main():
     if args.mode == "train":
         models_dir = output_dir / "models"
         models_dir.mkdir(parents=True, exist_ok=True)
-        trainer_options.update({
-            "max_epochs": training["epochs"],
-            "callbacks": [
+        if args.skip_validation:
+            callbacks = [ModelCheckpoint(
+                dirpath=models_dir, filename="{epoch:02d}",
+                monitor=None, save_top_k=0, save_last=True,
+            )]
+        else:
+            callbacks = [
                 ModelCheckpoint(
                     dirpath=models_dir, filename="{epoch:02d}-{spider:.4f}",
                     monitor="spider", save_top_k=2, mode="max",
                 ),
                 EarlyStopping(monitor="spider", patience=10, mode="max"),
-            ],
+            ]
+        trainer_options.update({
+            "max_epochs": training["epochs"],
+            "callbacks": callbacks,
         })
         trainer = pl.Trainer(**trainer_options)
         trainer.fit(
             model, train_dataloaders=train_loader,
-            val_dataloaders=data_iter.val_dataloader(),
+            val_dataloaders=None if args.skip_validation else data_iter.val_dataloader(),
             ckpt_path=args.checkpoint,
         )
     else:
