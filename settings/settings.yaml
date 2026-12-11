@@ -3,30 +3,36 @@ device: "cuda:0" # watch -n 0.5 nvidia-smi
 seed: 42
 
 audio_args:
-  sr: 32000
+  sr: null # selected automatically: CLAP 48000 Hz; Dasheng/BEATs 16000 Hz
+  max_duration_seconds: null # keep the full clip unless an explicit crop is requested
+  random_crop: false # true requires online feature extraction
   n_fft: 1024
   hop_length: 320
   f_min: 50
   f_max: 14000
   n_mels: 64
-  max_length: 0 # set to 10 for HTSAT encoder, and set to 0 or 30 for CNN encoder
   mono: True
 
+  # Clotho paths are relative to the ASE-SDA folder and assume the data sits in ../data
+  # (development/, validation/, evaluation/ and the clotho_captions_*.csv files).
+  # Change them to absolute paths on the cluster if the data lives elsewhere.
+  # AudioCaps and WavCaps paths are only read when add_ac / add_wc are True in
+  # data_handling/captionmodule.py (both False by default).
   train_audiocaps_wav_path: "/home/feng/desktop/data/audio/audiocaps/train"
-  train_clotho_wav_path: "/home/feng/desktop/data/audio/clotho/development"
+  train_clotho_wav_path: "../data/development"
   val_audiocaps_wav_path: "/home/feng/desktop/data/audio/audiocaps/val"
-  val_clotho_wav_path: "/home/feng/desktop/data/audio/clotho/validation"
+  val_clotho_wav_path: "../data/validation"
   test_audiocaps_wav_path: "/home/feng/desktop/data/audio/audiocaps/test"
-  test_clotho_wav_path: "/home/feng/desktop/data/audio/clotho/evaluation"
+  test_clotho_wav_path: "../data/evaluation"
 
   train_wavcaps_wav_path: "/home/feng/desktop/data/audio/wavcaps/"
 
   train_audiocaps_csv_path: "/home/feng/desktop/data/caption/audiocaps/train.csv"
-  train_clotho_csv_path: "/home/feng/desktop/data/caption/clotho/clotho_captions_development.csv"
+  train_clotho_csv_path: "../data/clotho_captions_development.csv"
   val_audiocaps_csv_path: "/home/feng/desktop/data/caption/audiocaps/val.csv"
-  val_clotho_csv_path: "/home/feng/desktop/data/caption/clotho/clotho_captions_validation.csv"
+  val_clotho_csv_path: "../data/clotho_captions_validation.csv"
   test_audiocaps_csv_path: "/home/feng/desktop/data/caption/audiocaps/test.csv"
-  test_clotho_csv_path: "/home/feng/desktop/data/caption/clotho/clotho_captions_evaluation.csv"
+  test_clotho_csv_path: "../data/clotho_captions_evaluation.csv"
 
   train_wavcaps_json_path_as: "/home/feng/desktop/data/caption/wavcaps/as_final.json"
   train_wavcaps_json_path_bbc: "/home/feng/desktop/data/caption/wavcaps/bbc_final.json"
@@ -36,21 +42,33 @@ audio_args:
 data_args:
   dataset: "Clotho"
   fn_train: True
+  mixup: true         # paper's asymmetric mixup on the semantic branch input (training only)
+  use_spec: true      # paper's spectrogram noise, added before the final projection (training only)
+  spec_layout: freq_as_tokens   # freq_as_tokens (original code) | time_as_tokens
   batch_size: 8
+  val_batch_size: 8
   num_workers: 8
   total_size: 7464
 
 
 audio_encoder_args:
-  model_arch: "convnext" # EfficinetAT, cnn, CED, convnext
-  model_name: "convnext" # dymn10_as, Cnn14, mispeech/ced-base, convnext
+  model_arch: "dasheng" # clap | dasheng | beats
+  model_name: null # selected from model_arch, or set a trusted local/HF model
   pretrained: true
-  freeze: false
-  spec_augment: true
+  freeze: true # freezes pretrained backbone; any width adapter remains trainable
+  checkpoint_path: null # required for beats (official pre-trained .pt)
+  revision: null # optional immutable Hugging Face revision
+  backbone_batch_size: 16 # maximum windows per backbone call
+  beats_window_seconds: null # optional BEATs memory limit; null uses the full clip
+  cache_dir: null # persistent raw-backbone-feature cache when freeze is true
 
 token_encoder_args:
-  hidden_size: 768 # 768
-  seq_len: 94
+  type: qformer             # qformer | bart (bart = paper-style self-attention semantic encoder)
+  hidden_size: 768
+  max_position_embeddings: 8192   # bart only: max audio tokens
+  num_query_tokens: 32      # qformer only
+  qformer_layers: 2         # qformer only
+  use_audio_tokens: true    # qformer only: decoder sees [queries ; audio tokens]; false = queries only
 
 text_decoder_args:
   name: "facebook/bart-base" # facebook/bart-base, llama
@@ -65,6 +83,7 @@ text_decoder_args:
 optim_args:
   scheduler: "cosine"
   lr: !!float 4e-6
+  qformer_lr: !!float 1e-4   # Q-Former and its queries start from random weights
   warmup_steps: 6400
   optimizer_name: "adamw"
   betas: [0.9, 0.999]
