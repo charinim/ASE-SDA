@@ -54,6 +54,9 @@ def parse_args():
     parser.add_argument("--exp-name", help="Output experiment name (overrides config)")
     parser.add_argument("--encoder-model", help="Hugging Face model id or local model directory")
     parser.add_argument("--beats-checkpoint", help="Official BEATs pre-trained .pt checkpoint")
+    parser.add_argument("--feature-mode", choices=("online", "offline"),
+                        help="Run the audio encoder or read offline raw feature cache")
+    parser.add_argument("--offline-cache-root", help="Root containing encoder/split caches")
     parser.add_argument("--checkpoint", help="Resume/validate a same-encoder Lightning .ckpt")
     parser.add_argument("--init-weights", help="Warm-start non-encoder weights from an older .pt/.ckpt")
     parser.add_argument("--smoke", action="store_true",
@@ -102,12 +105,23 @@ def main():
         encoder_args["model_name"] = args.encoder_model
     if args.beats_checkpoint:
         encoder_args["checkpoint_path"] = args.beats_checkpoint
+    if args.feature_mode:
+        encoder_args["feature_mode"] = args.feature_mode
+    if args.offline_cache_root:
+        encoder_args["offline_cache_root"] = args.offline_cache_root
     config["audio_args"] = resolve_audio_args(config)
     if args.smoke:
         config["exp_name"] = f"{config['exp_name']}_smoke"
         config.setdefault("training", {}).update(
-            epochs=1, limit_train_batches=20, limit_val_batches=2
+            epochs=1, limit_train_batches=20, limit_val_batches=2,
+            smoke_test=True,
         )
+        if encoder_args.get("feature_mode", "online") == "offline":
+            config["training"].update(
+                offline_smoke_unique_per_split=2,
+                limit_train_batches=1,
+                limit_val_batches=1,
+            )
     if args.skip_validation:
         config.setdefault("training", {})["limit_val_batches"] = 0
 
@@ -123,7 +137,10 @@ def main():
     data_iter = Data_iter(config)
     if args.mode == "train":
         train_loader = data_iter.train_dataloader()
+        val_loader = None if args.skip_validation else data_iter.val_dataloader()
         config["optim_args"]["data_size"] = len(train_loader)
+    else:
+        val_loader = data_iter.val_dataloader()
     model = BartCaptionModel(config)
     if args.init_weights:
         load_initial_weights(model, args.init_weights)
@@ -141,7 +158,7 @@ def main():
     if args.mode == "train":
         models_dir = output_dir / "models"
         models_dir.mkdir(parents=True, exist_ok=True)
-        if args.skip_validation:
+        if args.skip_validation or args.smoke:
             callbacks = [ModelCheckpoint(
                 dirpath=models_dir, filename="{epoch:02d}",
                 monitor=None, save_top_k=0, save_last=True,
@@ -161,12 +178,12 @@ def main():
         trainer = pl.Trainer(**trainer_options)
         trainer.fit(
             model, train_dataloaders=train_loader,
-            val_dataloaders=None if args.skip_validation else data_iter.val_dataloader(),
+            val_dataloaders=val_loader,
             ckpt_path=args.checkpoint,
         )
     else:
         trainer = pl.Trainer(**trainer_options)
-        trainer.validate(model, dataloaders=data_iter.val_dataloader(), ckpt_path=args.checkpoint)
+        trainer.validate(model, dataloaders=val_loader, ckpt_path=args.checkpoint)
 
 
 if __name__ == "__main__":

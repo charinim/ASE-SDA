@@ -28,7 +28,8 @@ class ClapBackend(nn.Module):
         frequency_bins = (
             audio.spec_size // (2 ** (len(audio.depths) - 1)) // audio.patch_stride[0]
         )
-        self.feature_dim = self.backbone.config.hidden_size * frequency_bins
+        self.feature_dim = self.backbone.config.hidden_size
+        self.frequency_patches = frequency_bins
 
     def forward(self, inputs, valid_units, window_size):
         output = self.backbone(**inputs).last_hidden_state  # [windows, channels, grouped_freq, grouped_time]
@@ -44,10 +45,19 @@ class ClapBackend(nn.Module):
         output = output.permute(0, 1, 3, 2, 4).reshape(
             batch, channels, grouped_frequency * ratio, time
         )
-        output = output.permute(0, 3, 1, 2).reshape(batch, time, -1)
+        frequency_patches = grouped_frequency * ratio
+        if frequency_patches != self.frequency_patches:
+            raise ValueError("CLAP frequency patch count does not match checkpoint geometry.")
+        # One token per native time/frequency patch, in time-major order.
+        output = output.permute(0, 3, 2, 1).reshape(
+            batch, time * frequency_patches, channels
+        )
         if output.shape[-1] != self.feature_dim:
             raise ValueError("CLAP output width does not match checkpoint geometry.")
-        lengths = [max(1, min(time, math.ceil(time * n / window_size))) for n in valid_units]
+        lengths = [
+            max(1, min(time, math.ceil(time * n / window_size))) * frequency_patches
+            for n in valid_units
+        ]
         return output, lengths
 
 
@@ -111,6 +121,7 @@ class BeatsBackend(nn.Module):
             raise ValueError("BEATs requires [windows, frames, 128] fbanks.")
         patches = self.backbone.patch_embedding(fbank.unsqueeze(1))  # [windows, channels, time, freq]
         batch, channels, time_patches, frequency_patches = patches.shape
+        self.frequency_patches = frequency_patches
         valid_time = torch.as_tensor(
             [n // self.patch_size for n in valid_units], device=fbank.device
         )
@@ -145,8 +156,14 @@ class AudioEncoderModel(nn.Module):
             self.backend.requires_grad_(False)
             self.backend.eval()
         self.projection = (
-            nn.Identity() if self.backend.feature_dim == config.hidden_size
-            else nn.Linear(self.backend.feature_dim, config.hidden_size)
+            nn.Identity() if self.backend.feature_dim * (
+                self.backend.frequency_patches if config.model_arch == "clap" else 1
+            ) == config.hidden_size
+            else nn.Linear(
+                self.backend.feature_dim * (
+                    self.backend.frequency_patches if config.model_arch == "clap" else 1
+                ), config.hidden_size,
+            )
         )
         self.cache = FeatureCache(config.cache_dir) if config.cache_dir and config.freeze else None
         self._backbone_digest = None
@@ -157,7 +174,8 @@ class AudioEncoderModel(nn.Module):
             self.backend.eval()
         return self
 
-    def forward(self, audio_batch):
+    def extract_raw(self, audio_batch):
+        """Return unprojected, unpadded clip tokens and their window geometry."""
         inputs = audio_batch["inputs"]
         owners = audio_batch["owners"]
         valid_units = audio_batch["valid_units"]
@@ -173,6 +191,7 @@ class AudioEncoderModel(nn.Module):
             parameter = next(self.backend.parameters(), None)
         device = parameter.device if parameter is not None else next(iter(inputs.values())).device
         features_by_clip = [None] * batch_size
+        metadata_by_clip = [None] * batch_size
         first_owner = {}
         canonical = [first_owner.setdefault(sample_key, index) for index, sample_key in enumerate(keys)]
         if self.cache is not None:
@@ -193,6 +212,7 @@ class AudioEncoderModel(nn.Module):
             and valid_units[i] >= getattr(self.backend, "patch_size", 1)
         ]
         parts = [[] for _ in range(batch_size)]
+        window_metadata = [[] for _ in range(batch_size)]
         for start in range(0, len(missing), self.config.backbone_batch_size):
             rows = missing[start:start + self.config.backbone_batch_size]
             selected = {name: value[rows].to(device) for name, value in inputs.items()}
@@ -220,10 +240,24 @@ class AudioEncoderModel(nn.Module):
                     raise ValueError("Invalid audio token length returned by backbone.")
                 if length:
                     parts[owners[row]].append(output[position, :length].float())
+                    frequency_patches = getattr(self.backend, "frequency_patches", 1)
+                    if output.shape[1] % frequency_patches or length % frequency_patches:
+                        raise ValueError("Audio patch geometry does not match token lengths.")
+                    window_metadata[owners[row]].append({
+                        "window_index": sum(1 for prior in owners[:row] if prior == owners[row]),
+                        "first_token": sum(part.shape[0] for part in parts[owners[row]][:-1]),
+                        "num_tokens": length,
+                        "valid_units": valid_units[row],
+                        "time_patches": output.shape[1] // frequency_patches,
+                        "valid_time_patches": length // frequency_patches,
+                        "frequency_patches": frequency_patches,
+                        "patch_size": getattr(self.backend, "patch_size", None),
+                    })
 
         for index in range(batch_size):
             if canonical[index] != index:
                 features_by_clip[index] = features_by_clip[canonical[index]]
+                metadata_by_clip[index] = metadata_by_clip[canonical[index]]
                 continue
             if features_by_clip[index] is None:
                 if not parts[index]:
@@ -234,11 +268,71 @@ class AudioEncoderModel(nn.Module):
                         self._backbone_digest, audio_batch["preprocess_fingerprint"],
                         keys[index], features_by_clip[index],
                     )
+            metadata_by_clip[index] = {
+                "encoder": self.config.model_arch,
+                "num_tokens": features_by_clip[index].shape[0],
+                "feature_dim": features_by_clip[index].shape[1],
+                "flatten_order": "time_major_frequency_minor",
+                "window_size": audio_batch["window_size"],
+                "windows": window_metadata[index],
+            }
+
+        return features_by_clip, metadata_by_clip
+
+    def forward(self, audio_batch):
+        features_by_clip, _ = self.extract_raw(audio_batch)
 
         lengths = [features.shape[0] for features in features_by_clip]
         raw = pad_sequence(features_by_clip, batch_first=True)  # [batch, max_tokens, raw_width]
         mask = torch.arange(raw.shape[1], device=raw.device)[None, :] < torch.tensor(
             lengths, device=raw.device
         )[:, None]
+        if self.config.model_arch == "clap":
+            raw, mask = group_frequency_patches(
+                raw, mask, self.backend.frequency_patches
+            )
         projected = self.projection(raw)  # [batch, max_tokens, hidden_size]
+        return projected.masked_fill(~mask.unsqueeze(-1), 0), mask
+
+
+def group_frequency_patches(raw, mask, frequency_patches):
+    """Restore the historical CLAP time-token projection *after* raw caching."""
+    if frequency_patches <= 0 or raw.shape[1] % frequency_patches:
+        raise ValueError("CLAP token count is not divisible by its frequency patch count.")
+    if not torch.all(mask.sum(1) % frequency_patches == 0):
+        raise ValueError("CLAP valid token count does not contain whole frequency rows.")
+    batch, tokens, channels = raw.shape
+    raw = raw.reshape(batch, tokens // frequency_patches, channels * frequency_patches)
+    mask = mask.reshape(batch, tokens // frequency_patches, frequency_patches).all(-1)
+    return raw, mask
+
+
+class CachedAudioEncoderModel(nn.Module):
+    """Trainable width adapter for already extracted backbone tokens."""
+
+    def __init__(self, feature_dim, hidden_size, frequency_patches=1):
+        super().__init__()
+        if feature_dim <= 0 or hidden_size <= 0:
+            raise ValueError("Audio feature and hidden dimensions must be positive.")
+        self.frequency_patches = frequency_patches
+        projection_width = feature_dim * frequency_patches
+        self.projection = (
+            nn.Identity() if projection_width == hidden_size
+            else nn.Linear(projection_width, hidden_size)
+        )
+        self.feature_dim = feature_dim
+
+    def forward(self, audio_batch):
+        raw = audio_batch["raw_features"]
+        mask = audio_batch["attention_mask"]
+        if raw.ndim != 3 or mask.shape != raw.shape[:2] or mask.dtype != torch.bool:
+            raise ValueError("Cached audio batch must contain padded features and a Boolean mask.")
+        if raw.shape[-1] != self.feature_dim:
+            raise ValueError("Cached feature width does not match the projection.")
+        if self.frequency_patches != 1:
+            raw, mask = group_frequency_patches(raw, mask, self.frequency_patches)
+        projected = self.projection(raw.to(
+            next(self.projection.parameters()).dtype
+            if not isinstance(self.projection, nn.Identity) else raw.dtype
+        ))
         return projected.masked_fill(~mask.unsqueeze(-1), 0), mask

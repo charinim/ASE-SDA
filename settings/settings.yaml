@@ -61,6 +61,8 @@ audio_encoder_args:
   backbone_batch_size: 16 # maximum windows per backbone call
   beats_window_seconds: null # optional BEATs memory limit; null uses the full clip
   cache_dir: null # persistent raw-backbone-feature cache when freeze is true
+  feature_mode: online # online | offline; offline never loads an audio backbone
+  offline_cache_root: null # required in offline mode; contains encoder/split files
 
 token_encoder_args:
   type: qformer             # qformer | bart (bart = paper-style self-attention semantic encoder)

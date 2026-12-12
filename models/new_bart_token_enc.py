@@ -31,12 +31,24 @@ class BartCaptionModel(pl.LightningModule):
 
         self.config = config
         # encoder
-        encoder_config = AudioEncoderConfig(
-            **config["audio_encoder_args"],
-            audio_args=config["audio_args"],
-            hidden_size=config["token_encoder_args"]["hidden_size"],
-        )
-        self.encoder = AudioEncoderModel(encoder_config)
+        if config["audio_encoder_args"].get("feature_mode", "online") == "offline":
+            from models.audio_encoder import CachedAudioEncoderModel
+            feature_dim = config["audio_encoder_args"].get("offline_feature_dim")
+            if feature_dim is None:
+                raise ValueError("Offline feature dimension is not initialized from the cache.")
+            self.encoder = CachedAudioEncoderModel(
+                feature_dim, config["token_encoder_args"]["hidden_size"],
+                frequency_patches=config["audio_encoder_args"].get(
+                    "offline_frequency_patches", 1
+                ),
+            )
+        else:
+            encoder_config = AudioEncoderConfig(
+                **config["audio_encoder_args"],
+                audio_args=config["audio_args"],
+                hidden_size=config["token_encoder_args"]["hidden_size"],
+            )
+            self.encoder = AudioEncoderModel(encoder_config)
         
 
         self.freeze_token_encoder = False
@@ -266,6 +278,12 @@ class BartCaptionModel(pl.LightningModule):
             raise RuntimeError(
                 "No valid validation audio was loaded; check the dataset paths and files."
             )
+        if self.config.get("training", {}).get("smoke_test", False):
+            # Generation has already run for every requested beam size. Full
+            # SPIDEr metrics are unnecessary for a pipeline smoke check.
+            self.log("val_smoke_batches", len(outputs), sync_dist=True)
+            outputs.clear()
+            return
 
         from eval_metrics import evaluate_metrics
 
