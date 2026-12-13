@@ -32,6 +32,9 @@ def last_eval_row(metrics_csv):
 
 def collect():
     yaml = YAML(typ="safe", pure=True)
+    # Runs with a different epoch budget (e.g. the 5-epoch pilot, which shares its
+    # exp_name with a grid run) are listed in the CSV but left out of the summary.
+    full_epochs = yaml.load((PROJECT_ROOT / "settings" / "settings.yaml").read_text(encoding="utf-8"))["training"]["epochs"]
     results = []
     for experiment in sorted(EXPERIMENTS.glob("*/")):
         metadata_path = experiment / "metadata.json"
@@ -55,12 +58,21 @@ def collect():
             if row:
                 break
 
+        epochs = config.get("training", {}).get("epochs")
+        if row and epochs != full_epochs:
+            status = f"short run ({epochs} epochs), not in summary"
+        elif row:
+            status = "done"
+        else:
+            status = "selected, not evaluated" if selection else "running/failed"
+
         result = {
             "exp_name": metadata.get("exp_name"),
             "encoder": metadata.get("encoder"),
             "num_queries": token_args.get("num_query_tokens"),
             "seed": metadata.get("seed"),
-            "status": "done" if row else ("selected, not evaluated" if selection else "running/failed"),
+            "epochs": epochs,
+            "status": status,
             "val_spider": selection.get("val_spider"),
             "beam": row.get("eval_selected_beam_size") if row else None,
             "experiment_id": experiment.name,
@@ -104,7 +116,7 @@ def main():
 
     unfinished = [r for r in results if r["status"] != "done"]
     if unfinished:
-        print("\nNot finished:")
+        print("\nNot in the summary:")
         for result in unfinished:
             print(f"  {result['exp_name']}  ({result['status']})  {result['experiment_id']}")
 

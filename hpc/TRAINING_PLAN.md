@@ -69,16 +69,24 @@ about 10× lower than the paper's 3e-5. If val SPIDEr barely moves in the pilot,
 in `settings.yaml` (e.g. 3e-5), re-run the pilot, and only then start the grid. The LR must be the
 same for all 15 runs.
 
-**3. Grid** (9 runs, 1 GPU each, in parallel)
+**3. Grid: 3 runs per GPU** (3 GPUs, one per encoder)
 ```bash
-sbatch hpc/train_grid.sbatch
+sbatch hpc/train_grid_packed.sbatch
 ```
+One run alone only keeps the GPU ~50% busy: batches are small and caption scoring after each
+epoch runs on the CPU. NYU HPC cancels GPU jobs that stay under 50% utilization for 2 hours, and
+our first 9-GPU grid was cancelled for that reason. The packed script runs K = 8, 32 and 64 of
+one encoder together on one GPU, with one `.log` file per run. Each run is still an independent
+run with the same config, so packing changes speed, not results.
+
+If a job times out or gets cancelled, submit the same command again. Every unfinished run (it has
+`last.ckpt` but no `selection.json`) resumes from its last checkpoint (`hpc/find_resume.py`).
+Make sure no old copy of a run is still running when you resubmit.
 
 **4. Seeds for the best K** (pick K by mean validation SPIDEr over the 3 encoders, not test SPIDEr)
 ```bash
-# example if K=32 wins (tasks 1, 4, 7)
-sbatch --array=1,4,7 --export=ALL,SEED=1 hpc/train_grid.sbatch
-sbatch --array=1,4,7 --export=ALL,SEED=2 hpc/train_grid.sbatch
+# example if K=32 wins: 2 runs (seeds 1 and 2) per encoder GPU
+sbatch --export=ALL,KS=32,SEEDS="1 2" hpc/train_grid_packed.sbatch
 ```
 
 **5. Collect results**
@@ -87,6 +95,7 @@ uv run --no-sync python hpc/collect_results.py
 ```
 Writes `outputs/grid_results.csv` (one row per run: test BLEU-1/4, METEOR, ROUGE-L, CIDEr, SPICE,
 SPIDEr, val SPIDEr, chosen beam) and prints the mean ± std over seeds for each (encoder, K).
+Runs with a different epoch budget, such as the 5-epoch pilot, are listed but left out of the summary.
 
 ## If a job dies
 
