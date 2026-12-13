@@ -26,6 +26,8 @@
 #SBATCH --account=torch_pr_1469_general
 
 set -euo pipefail
+# uv installs into ~/.local/bin, which batch jobs don't always have on PATH.
+export PATH="$HOME/.local/bin:$PATH"
 cd "$SLURM_SUBMIT_DIR"
 
 ENCODERS=(clap dasheng beats)

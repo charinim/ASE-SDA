@@ -13,6 +13,8 @@
 #SBATCH --account=torch_pr_1469_general
 
 set -euo pipefail
+# uv installs into ~/.local/bin, which batch jobs don't always have on PATH.
+export PATH="$HOME/.local/bin:$PATH"
 echo "Job $SLURM_JOB_ID on $(hostname) at $(date)"
 nvidia-smi || true
 
