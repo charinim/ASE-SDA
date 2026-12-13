@@ -9,6 +9,7 @@
 #SBATCH --gres=gpu:1
 #SBATCH --time=00:05:00
 #SBATCH --output=%x_%j.out
+#SBATCH --account=torch_pr_1469_general
 # Optional: pin a GPU type (may wait longer in the queue)
 ##SBATCH --constraint=h200
 

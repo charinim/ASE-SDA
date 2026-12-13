@@ -23,6 +23,7 @@
 #SBATCH --gres=gpu:1
 #SBATCH --time=48:00:00
 #SBATCH --output=%x_%A_%a.out
+#SBATCH --account=torch_pr_1469_general
 
 set -euo pipefail
 cd "$SLURM_SUBMIT_DIR"

@@ -10,6 +10,7 @@
 #SBATCH --gres=gpu:1
 #SBATCH --time=08:00:00
 #SBATCH --output=%x_%j.out
+#SBATCH --account=torch_pr_1469_general
 
 set -euo pipefail
 echo "Job $SLURM_JOB_ID on $(hostname) at $(date)"
