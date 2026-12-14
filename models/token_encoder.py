@@ -46,7 +46,7 @@ class TokenEncoder(nn.Module):
             inputs_embeds=encoder_outputs,
             output_attentions=None,
             output_hidden_states=None,
-            pos_enhance=True,
+            
             return_dict=True
         )
         return encoder_outputs.last_hidden_state, mixdict

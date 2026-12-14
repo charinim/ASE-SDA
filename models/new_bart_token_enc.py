@@ -19,10 +19,9 @@ from data_handling.aac_tokenizer import AACTokenizer
 from .token_encoder import TokenEncoder, Projection
 
 from tools.utils import decode_output
-from eval_metrics import evaluate_metrics
 
 
-token_path = "/home/feng/desktop/mutiset/WavCaps-master/captioning/settings/tokenizer.json"
+token_path = "settings/tokenizer.json"
 
 class BartCaptionModel(pl.LightningModule):
 
@@ -46,7 +45,7 @@ class BartCaptionModel(pl.LightningModule):
 
         self.freeze_encoder = True
         self.decoder_pretrained = False
-        self.pos_enhance = True
+        
 
         self.token_proj = Projection(2*config['token_encoder_args']['hidden_size'], config['text_decoder_args']['hidden_size'], dropout_rate=dropout_rate)
         self.token_encoder = TokenEncoder(config)
@@ -134,7 +133,7 @@ class BartCaptionModel(pl.LightningModule):
             decoder_inputs_embeds=decoder_inputs_embeds,
             encoder_outputs=(encoder_outputs,),
             return_dict=True,
-            pos_enhance=self.pos_enhance
+            
         )
         
         lm_logits = decoder_outputs["logits"]
@@ -180,6 +179,8 @@ class BartCaptionModel(pl.LightningModule):
         self.validation_step_outputs.append(res)
 
     def on_validation_epoch_end(self):
+        from eval_metrics import evaluate_metrics
+        
         outputs = self.validation_step_outputs
 
         pred_captions_2 = []
@@ -254,7 +255,6 @@ class BartCaptionModel(pl.LightningModule):
                 input_ids=None,
                 attention_mask=None,
                 decoder_input_ids=None,
-                pos_enhance=self.pos_enhance,
                 decoder_inputs_embeds=decoder_inputs_embeds,
                 decoder_attention_mask=decoder_attention_mask,
                 encoder_outputs=encoder_outputs,
@@ -268,7 +268,6 @@ class BartCaptionModel(pl.LightningModule):
             outputs = self.decoder.generate(input_ids=None,
                                             attention_mask=None,
                                             decoder_input_ids=None,
-                                            pos_enhance=self.pos_enhance,
                                             decoder_attention_mask=decoder_attention_mask,
                                             encoder_outputs=encoder_outputs,
                                             head_mask=None,

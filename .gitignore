@@ -1,5 +1,9 @@
+data/
 *.pth
 *.pt
 *.ckpt
+*.7z
 __pycache__/
+outputs/
+predictions*.jsonl
 .DS_Store
