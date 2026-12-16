@@ -46,3 +46,7 @@ tmp/
 *.rar
 *.zst
 *.cab
+
+# HPC job logs and run outputs copied back from the cluster
+hpc/logs/
+hpc/remote_outputs/
